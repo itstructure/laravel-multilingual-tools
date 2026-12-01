@@ -51,6 +51,7 @@ class Language extends Model
 
     /**
      * Set default = 1 just for one entry.
+     * The saved entry is already in DB, so it is excluded: only the other entries get default = 0.
      * @return void
      */
     protected static function booted()
@@ -58,14 +59,10 @@ class Language extends Model
         static::saved(function($model) {
             /* @var Language $model */
             if ($model->default == 1) {
-
-                /* @var Language $default */
-                $default = Language::firstWhere('default', 1);
-
-                if (null !== $default){
-                    $default->default = 0;
-                    $default->save();
-                }
+                static::query()
+                    ->where('default', 1)
+                    ->where($model->getKeyName(), '!=', $model->getKey())
+                    ->update(['default' => 0]);
             }
         });
     }

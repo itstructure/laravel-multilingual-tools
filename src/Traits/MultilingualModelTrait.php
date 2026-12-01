@@ -29,9 +29,10 @@ trait MultilingualModelTrait
     protected $tmpTranslateStorage = [];
 
     /**
-     * @var null|HasMany
+     * Languages of the application: [short_name => id]. They are read from DB once for a model object.
+     * @var array|null
      */
-    protected $tmpTranslateList = null;
+    protected $tmpLanguageMap = null;
 
     /**
      * Return related translate model name.
@@ -46,6 +47,7 @@ trait MultilingualModelTrait
     /**
      * Override model magic getter. Return translate for field.
      * Example: if we try $model->title_en, we will get 'title' in english.
+     * If translates are loaded already (for example by Page::with('translateList')), they are used without new queries.
      * @param string $name field name.
      * @return mixed|null
      */
@@ -59,19 +61,25 @@ trait MultilingualModelTrait
         $lang = array_pop($nameArray);
         $field = implode('_', $nameArray);
 
-        foreach ($this->translateList()->get() as $translate) {
-            if ($translate->language->short_name === $lang) {
-                return $translate->{$field};
-            }
+        $languageId = $this->languageMap()[$lang];
+        $keyToLanguageTable = MultilingualMigration::keyToLanguageTable();
+
+        if ($this->relationLoaded('translateList')) {
+            $translate = $this->getRelation('translateList')->first(function ($translate) use ($keyToLanguageTable, $languageId) {
+                return $translate->{$keyToLanguageTable} == $languageId;
+            });
+        } else {
+            $translate = $this->translateList()->where($keyToLanguageTable, $languageId)->first();
         }
 
-        return null;
+        return null === $translate ? null : $translate->{$field};
     }
 
     /**
      * Override model magic setter. Set translation for the field.
      * For example $model->title_en  will save title field in translate model where
      * languages_id => record in language with 'en' locale.
+     * Simple fields are set if they are fillable. Timestamps are set always, Laravel sets them itself.
      * @param string $name  name of field.
      * @param mixed  $value value to be stored in field.
      * @return void
@@ -79,7 +87,7 @@ trait MultilingualModelTrait
     public function __set($name, $value)
     {
         if (false === $this->isMultiLanguageField($name)) {
-            if ($this->isFillable($name)) {
+            if ($this->isFillable($name) || $this->isTimestampField($name)) {
                 parent::__set($name, $value);
             }
             return;
@@ -114,15 +122,12 @@ trait MultilingualModelTrait
 
     /**
      * Return related translated queries.
+     * A new relation object is returned each time, so conditions of one query do not get in to another.
      * @return HasMany
      */
     public function translateList()
     {
-        if ($this->tmpTranslateList == null) {
-            $this->tmpTranslateList = $this->hasMany(static::translateModelClass(), $this->keyToMainModel(), MultilingualMigration::PRIMARY_KEY_NAME);
-        }
-
-        return $this->tmpTranslateList;
+        return $this->hasMany(static::translateModelClass(), $this->keyToMainModel(), MultilingualMigration::PRIMARY_KEY_NAME);
     }
 
     /**
@@ -134,15 +139,16 @@ trait MultilingualModelTrait
      */
     public function defaultTranslate(?string $field = null, string $ifNotExistsValue = '-')
     {
-        /* @var Model $this */
-        $mainRequest = $this->hasOne(static::translateModelClass(), $this->keyToMainModel(), MultilingualMigration::PRIMARY_KEY_NAME);
+        $defaultLanguage = Language::defaultLanguage();
 
-        $defaultTranslate = $mainRequest->where([
-            MultilingualMigration::keyToLanguageTable() => Language::firstWhere('default', 1)->{MultilingualMigration::PRIMARY_KEY_NAME}
-        ]);
+        $defaultTranslate = $this->translateList()->where(
+            MultilingualMigration::keyToLanguageTable(),
+            null === $defaultLanguage ? null : $defaultLanguage->{MultilingualMigration::PRIMARY_KEY_NAME}
+        );
 
-        if ($field !== null && $defaultTranslate->where($field, '!=', '')->whereNotNull($field)->count() == 0) {
-            $result = $mainRequest->where($field, '!=', '')->whereNotNull($field)->first();
+        if ($field !== null && (clone $defaultTranslate)->where($field, '!=', '')->whereNotNull($field)->count() == 0) {
+            // An alternative translate in any language. It is a new query, without the default language condition.
+            $result = $this->translateList()->where($field, '!=', '')->whereNotNull($field)->first();
 
             return empty($result) ? $ifNotExistsValue : $result->{$field};
         }
@@ -151,29 +157,39 @@ trait MultilingualModelTrait
     }
 
     /**
-     * Override model method to save all translations after main model saved.
+     * Save all translations after main model saved.
+     * It is the "boot" method of the trait, so a model can have its own "booted()" method.
      * @return void
      */
-    protected static function booted()
+    protected static function bootMultilingualModelTrait()
     {
         static::saved(function($model) {
             /* @var static $model */
+            if (empty($model->tmpTranslateStorage)) {
+                return;
+            }
+
+            $languageMap = $model->languageMap();
+
             foreach ($model->tmpTranslateStorage as $lang => $fields) {
-                $langModel = Language::firstWhere('short_name', $lang);
+                $keys = [
+                    $model->keyToMainModel() => $model->{MultilingualMigration::PRIMARY_KEY_NAME},
+                    MultilingualMigration::keyToLanguageTable() => $languageMap[$lang]
+                ];
 
-                $translateModelQuery = forward_static_call_array([static::translateModelClass(), 'where'], [$model->keyToMainModel(), $model->{MultilingualMigration::PRIMARY_KEY_NAME}]);
-                $translateModelQuery->where(MultilingualMigration::keyToLanguageTable(), $langModel->{MultilingualMigration::PRIMARY_KEY_NAME});
-                $updated = $translateModelQuery->update($fields);
+                $translateModelQuery = forward_static_call_array([$model::translateModelClass(), 'where'], [$keys]);
 
-                if (!$updated) {
-                    forward_static_call_array([static::translateModelClass(), 'create'], [
-                        array_merge($fields, [
-                            $model->keyToMainModel() => $model->{MultilingualMigration::PRIMARY_KEY_NAME},
-                            MultilingualMigration::keyToLanguageTable() => $langModel->{MultilingualMigration::PRIMARY_KEY_NAME}
-                        ])
-                    ]);
+                // Not by the count of updated rows: MySQL returns 0, if the values are the same.
+                if ($translateModelQuery->exists()) {
+                    $translateModelQuery->update($fields);
+                } else {
+                    forward_static_call_array([$model::translateModelClass(), 'create'], [array_merge($fields, $keys)]);
                 }
             }
+
+            // The translates are saved: do not save them again with the next save() and do not use old loaded ones.
+            $model->tmpTranslateStorage = [];
+            $model->unsetRelation('translateList');
         });
     }
 
@@ -195,10 +211,36 @@ trait MultilingualModelTrait
             return false;
         }
 
-        if (false === in_array($lang, Language::shortLanguageList(), true)) {
-            return false;
+        return array_key_exists($lang, $this->languageMap());
+    }
+
+    /**
+     * Languages of the application: [short_name => id].
+     * @return array
+     */
+    protected function languageMap(): array
+    {
+        if (null === $this->tmpLanguageMap) {
+            $this->tmpLanguageMap = Language::pluck(MultilingualMigration::PRIMARY_KEY_NAME, 'short_name')->all();
         }
 
-        return true;
+        return $this->tmpLanguageMap;
+    }
+
+    /**
+     * Check for timestamp fields, which Laravel sets itself: created_at, updated_at and deleted_at of soft deletes.
+     * @param string $name
+     * @return bool
+     */
+    protected function isTimestampField($name): bool
+    {
+        /* @var Model $this */
+        $fields = [$this->getCreatedAtColumn(), $this->getUpdatedAtColumn()];
+
+        if (method_exists($this, 'getDeletedAtColumn')) {
+            $fields[] = $this->getDeletedAtColumn();
+        }
+
+        return in_array($name, $fields, true);
     }
 }

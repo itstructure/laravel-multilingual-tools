@@ -18,15 +18,22 @@
         "laravel/framework": "^8.0|^9.0|^10.0|^11.0|^12.0|^13.0",
         "php": ">=7.3.0"
     },
-    "classmap": [
-        "database/migrations",
-        "database/seeders",
-        "src/Models"
-    ],
+    "require-dev": {
+        "orchestra/testbench": "^6.0|^7.0|^8.0|^9.0|^10.0|^11.0",
+        "phpunit/phpunit": "^9.0|^10.0|^11.0|^12.0"
+    },
     "autoload": {
         "psr-4": {
             "Itstructure\\Mult\\": "src"
         }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Itstructure\\Mult\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit"
     },
     "extra": {
         "laravel": {

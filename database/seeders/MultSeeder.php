@@ -1,8 +1,8 @@
 <?php
 namespace Database\Seeders;
 
-use DB;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Class MultSeeder
@@ -19,6 +19,14 @@ class MultSeeder extends Seeder
      */
     public function run()
     {
-        DB::statement("INSERT INTO languages(`locale`, `short_name`, `name`, `default`, `created_at`, `updated_at`) VALUES ('en-EN', 'en', 'English', 1, NOW(), NOW())");
+        // Query builder, not raw SQL: it works with MySQL, PostgreSQL, SQLite and SQL Server.
+        DB::table('languages')->insert([
+            'locale' => 'en-US',
+            'short_name' => 'en',
+            'name' => 'English',
+            'default' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
     }
 }
